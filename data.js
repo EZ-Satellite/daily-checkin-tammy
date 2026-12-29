@@ -45,12 +45,14 @@
       // same web address may have left a different person's account here.
       if (res && res.account) {
         localStorage.setItem('hc.account', res.account.homeAccountId);
-        localStorage.setItem('hc.hint', JSON.stringify({ user: res.account.username, tenant: res.account.tenantId }));
         sessionStorage.removeItem('hc.resuming');
       }
       const mine = localStorage.getItem('hc.account');
       this.account = (mine && this.pca.getAllAccounts().find((a) => a.homeAccountId === mine)) || null;
-      if (this.account) this.pca.setActiveAccount(this.account);
+      if (this.account) {
+        this.pca.setActiveAccount(this.account);
+        localStorage.setItem('hc.hint', JSON.stringify({ user: this.account.username, tenant: this.account.tenantId }));
+      }
       const hint = this.hint();
       return {
         signedIn: !!this.account,
