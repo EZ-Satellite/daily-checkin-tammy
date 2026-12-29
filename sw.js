@@ -1,5 +1,5 @@
 // Bump VERSION on every release so phones pick up the new app.
-const VERSION = 'v1.0.1';
+const VERSION = 'v1.1.0';
 // Caches are shared across the whole web address, so only ever touch our own.
 const PREFIX = 'hc-checkin-';
 const CACHE = PREFIX + VERSION;

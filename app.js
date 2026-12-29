@@ -242,6 +242,10 @@
     state.saving = true;
     renderSaveBar();
     const iso = state.date;
+    // Keep a copy first: if Microsoft wants a new sign-in, the page leaves
+    // and this entry is sent when it comes back.
+    const earlier = outbox.get(iso);
+    outbox.put(iso, cells);
     try {
       await writeDay(iso, cells);
       outbox.remove(iso);
@@ -254,11 +258,12 @@
       state.saving = false;
       const offline = !navigator.onLine || e instanceof TypeError;
       if (offline) {
-        outbox.put(iso, cells);
         Object.assign(state.original, Object.fromEntries(cells.map((c) => [c.letter, str(c.value)])));
         toast('No connection. Saved on your phone and will sync later.', 'warn');
         render();
       } else {
+        outbox.remove(iso);
+        if (earlier) outbox.put(iso, earlier.cells);
         toast('Save failed: ' + (e.message || e), 'err');
         renderSaveBar();
       }
@@ -285,7 +290,7 @@
     $('#retry').onclick = () => location.reload();
     $('#repick').onclick = () => renderPicker();
   }
-  function renderSignIn() {
+  function renderSignIn(known) {
     $('#tabs').hidden = true;
     $('#savebar').hidden = true;
     $('#main').innerHTML = `
@@ -293,11 +298,13 @@
         <div class="logo">✓</div>
         <h1>Tammy's Check-in</h1>
         <p class="muted">Log your check-ins straight into your Excel tracker in OneDrive.</p>
-        <button class="btn primary big" id="signin">Sign in with Microsoft</button>
+        <button class="btn primary big" id="signin">${known ? 'Continue as ' + esc(known) : 'Sign in with Microsoft'}</button>
+        ${known ? '<button class="btn link" id="other">Use a different account</button>' : ''}
         <p class="muted small">The app only asks for access to your OneDrive files. Your sign-in stays on this phone.</p>
         <button class="btn link" id="trydemo">Try it with sample data</button>
       </div>`;
-    $('#signin').onclick = () => state.backend.signIn();
+    $('#signin').onclick = () => (known ? state.backend.resume() : state.backend.signIn());
+    if (known) $('#other').onclick = () => state.backend.signIn();
     $('#trydemo').onclick = () => { localStorage.setItem('hc.demo', '1'); location.reload(); };
   }
 
@@ -642,20 +649,28 @@
       });
     });
     $('#savebtn').onclick = save;
-    window.addEventListener('online', () => state.model && flushOutbox().then(() => state.view === 'entry' && !isDirty() && openDate(state.date)));
+    window.addEventListener('online', () => state.model && !isDirty() && flushOutbox().then(() => state.view === 'entry' && !isDirty() && openDate(state.date)));
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && state.model && Date.now() - state.loadedAt > 5 * 60000 && !isDirty()) {
         load({ quiet: true });
       }
     });
-    window.addEventListener('beforeunload', (e) => { if (isDirty()) { e.preventDefault(); e.returnValue = ''; } });
+    window.addEventListener('beforeunload', (e) => { if (isDirty() && !state.leaving) { e.preventDefault(); e.returnValue = ''; } });
 
     state.backend = demo ? new Data.DemoBackend() : new Data.GraphBackend(CFG);
+    state.backend.onLeave = () => { state.leaving = true; };
     renderLoading('Starting…');
     try {
       const st = await state.backend.init();
       state.account = st.name;
-      if (!st.signedIn) return renderSignIn();
+      if (!st.signedIn) {
+        if (!st.known) return renderSignIn();
+        if (navigator.onLine) {
+          if (!state.backend.canResume()) return renderSignIn(st.known);
+          renderLoading('Signing you back in…');
+          return await state.backend.resume();
+        }
+      }
       await load();
     } catch (e) {
       state.error = (e && (e.errorCode || e.message)) || String(e);

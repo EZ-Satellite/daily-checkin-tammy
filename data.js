@@ -43,11 +43,42 @@
       const res = await this.pca.handleRedirectPromise({ navigateToLoginRequestUrl: false });
       // Only use the account that signed in to this app. Another app on the
       // same web address may have left a different person's account here.
-      if (res && res.account) localStorage.setItem('hc.account', res.account.homeAccountId);
+      if (res && res.account) {
+        localStorage.setItem('hc.account', res.account.homeAccountId);
+        localStorage.setItem('hc.hint', JSON.stringify({ user: res.account.username, tenant: res.account.tenantId }));
+        sessionStorage.removeItem('hc.resuming');
+      }
       const mine = localStorage.getItem('hc.account');
       this.account = (mine && this.pca.getAllAccounts().find((a) => a.homeAccountId === mine)) || null;
       if (this.account) this.pca.setActiveAccount(this.account);
-      return { signedIn: !!this.account, name: this.account && (this.account.name || this.account.username) };
+      const hint = this.hint();
+      return {
+        signedIn: !!this.account,
+        known: hint && hint.user,
+        name: this.account ? this.account.name || this.account.username : hint && hint.user,
+      };
+    }
+
+    // Who signed in here last. MSAL forgets the account when the app is fully
+    // closed (unless Microsoft reports "Keep me signed in"), and Microsoft
+    // ends a web app's sign-in after 24 hours. Knowing the name lets us go
+    // back through Microsoft without the account picker; if the person chose
+    // to stay signed in there, it usually returns with nothing to type.
+    hint() {
+      try { return JSON.parse(localStorage.getItem('hc.hint')); } catch (_) { return null; }
+    }
+
+    // Tried once per opening, so a problem at Microsoft cannot cause a loop.
+    canResume() { return !!this.hint() && !sessionStorage.getItem('hc.resuming'); }
+
+    async resume() {
+      const hint = this.hint();
+      sessionStorage.setItem('hc.resuming', '1');
+      if (this.onLeave) this.onLeave();
+      const req = { scopes: this.cfg.scopes, loginHint: hint.user };
+      if (hint.tenant === '9188040d-6c67-4c5b-b112-36a304b66dad') req.domainHint = 'consumers';
+      await this.pca.loginRedirect(req);
+      return new Promise(() => {}); // page is leaving
     }
 
     signIn() {
@@ -60,13 +91,14 @@
     }
 
     async token(force) {
+      if (!navigator.onLine) throw new TypeError('No connection');
+      if (!this.account) return this.resume();
       try {
         const r = await this.pca.acquireTokenSilent({ scopes: this.cfg.scopes, account: this.account, forceRefresh: !!force });
         return r.accessToken;
       } catch (e) {
         if (e instanceof msal.InteractionRequiredAuthError || /interaction_required|login_required|consent_required/.test(e.errorCode || '')) {
-          await this.pca.acquireTokenRedirect({ scopes: this.cfg.scopes, account: this.account });
-          return new Promise(() => {}); // page is leaving
+          return this.resume();
         }
         throw e;
       }
